@@ -1,9 +1,10 @@
-# fly.toml — deploy with: fly deploy --app stream-shilldas
-# Live: https://stream-shilldas.fly.dev  /  wss://stream-shilldas.fly.dev/ws
-# Docs: https://fly.io/docs/languages-and-frameworks/node/
+# fly.toml app configuration file generated for stream-shilldas on 2026-11-28T16:06:10Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
 
 app = "stream-shilldas"
-primary_region = "sin"
+primary_region = 'iad'
 
 [build]
 
@@ -13,20 +14,17 @@ primary_region = "sin"
   auto_stop_machines = false
   auto_start_machines = true
   min_machines_running = 1
-  processes = ["app"]
-
-  [[http_service.checks]]
-    interval = "15s"
-    timeout = "5s"
-    grace_period = "10s"
-    method = "GET"
-    path = "/health"
+  processes = ['app']
+  checks = [{ grace_period = '10s', interval = '15s', method = 'GET', path = '/health', timeout = '5s' }]
 
 [[vm]]
-  memory = "256mb"
-  cpu_kind = "shared"
+  memory = '256mb'
+  cpu_kind = 'shared'
   cpus = 1
 
 [env]
   HOST = "0.0.0.0"
   PORT = "8080"
+
+[deploy]
+  strategy = 'immediate'
