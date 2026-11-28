@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: vncd-stream
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: HOST
+        value: "0.0.0.0"
+      # PORT is set automatically by Render

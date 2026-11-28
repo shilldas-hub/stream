@@ -1,0 +1,18 @@
+{
+  "name": "vncd-stream",
+  "version": "1.0.0",
+  "description": "vncd stream relay — HTTP + WebSocket hub for Android player and Safari/WebView remote + audio mirror",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "smoke:ws": "node scripts/smoke-ws.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
