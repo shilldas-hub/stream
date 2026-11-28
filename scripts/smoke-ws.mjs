@@ -38,23 +38,39 @@ android.send(JSON.stringify({ type: "hello", role: "android", deviceId: "smoke-a
 web.send(JSON.stringify({ type: "hello", role: "web", deviceId: "smoke-web" }));
 await waitFor(web, (m) => m.type === "peers" && m.androidConnected === true);
 
-const stateP = waitFor(web, (m) => m.type === "state" && m.title === "Smoke");
+const stateP = waitFor(web, (m) => m.type === "state" && m.playerPackage === "com.example.music");
 android.send(
   JSON.stringify({
     type: "state",
-    trackUrl: "https://example.com/a.mp3",
-    title: "Smoke",
-    positionSec: 12,
-    durationSec: 100,
+    title: "Smoke Player",
     playing: true,
+    playerPackage: "com.example.music",
+    previewEnabled: true,
     updatedAt: Date.now(),
   }),
 );
 await stateP;
 
-const controlP = waitFor(android, (m) => m.type === "control" && m.action === "pause");
-web.send(JSON.stringify({ type: "control", action: "pause" }));
+const controlP = waitFor(android, (m) => m.type === "control" && m.action === "launch_player");
+web.send(JSON.stringify({ type: "control", action: "launch_player" }));
 await controlP;
+
+const tapP = waitFor(android, (m) => m.type === "control" && m.action === "tap" && m.x === 0.5);
+web.send(JSON.stringify({ type: "control", action: "tap", x: 0.5, y: 0.25 }));
+await tapP;
+
+const previewP = waitFor(web, (m) => m.type === "preview" && m.data === "aaa");
+android.send(
+  JSON.stringify({
+    type: "preview",
+    mime: "image/jpeg",
+    width: 10,
+    height: 10,
+    ts: Date.now(),
+    data: "aaa",
+  }),
+);
+await previewP;
 
 web.send(JSON.stringify({ type: "ping" }));
 await waitFor(web, (m) => m.type === "pong");

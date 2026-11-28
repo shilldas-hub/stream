@@ -9,13 +9,15 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "0.0.0.0";
 
-/** @type {{ trackUrl: string|null, title: string|null, positionSec: number, durationSec: number|null, playing: boolean, updatedAt: number }} */
+/** @type {{ trackUrl: string|null, title: string|null, positionSec: number, durationSec: number|null, playing: boolean, playerPackage: string|null, previewEnabled: boolean, updatedAt: number }} */
 let lastState = {
   trackUrl: null,
   title: null,
   positionSec: 0,
   durationSec: null,
   playing: false,
+  playerPackage: null,
+  previewEnabled: false,
   updatedAt: Date.now(),
 };
 
@@ -23,6 +25,16 @@ let lastState = {
 const androidPeers = new Set();
 /** @type {Set<import('ws').WebSocket>} */
 const webPeers = new Set();
+
+const CONTROL_ACTIONS = new Set([
+  "load",
+  "play",
+  "pause",
+  "seek",
+  "stop",
+  "launch_player",
+  "tap",
+]);
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -136,7 +148,6 @@ function handleMessage(ws, raw) {
         ws.send(JSON.stringify({ type: "error", message: "hello requires role android|web" }));
         return;
       }
-      // Prefer query role if already set; allow hello to confirm/override when matching query
       if (ws.__role && ws.__role !== role) {
         assignRole(ws, role);
       } else if (!ws.__role) {
@@ -161,9 +172,31 @@ function handleMessage(ws, raw) {
         positionSec: Number(msg.positionSec) || 0,
         durationSec: msg.durationSec == null ? null : Number(msg.durationSec),
         playing: Boolean(msg.playing),
+        playerPackage: msg.playerPackage ?? null,
+        previewEnabled: Boolean(msg.previewEnabled),
         updatedAt: Number(msg.updatedAt) || Date.now(),
       };
       broadcast(webPeers, { type: "state", ...lastState });
+      break;
+    }
+    case "preview": {
+      if (roleOf(ws) !== "android") {
+        ws.send(JSON.stringify({ type: "error", message: "preview only from android" }));
+        return;
+      }
+      if (typeof msg.data !== "string" || !msg.data) {
+        ws.send(JSON.stringify({ type: "error", message: "preview requires data" }));
+        return;
+      }
+      const out = {
+        type: "preview",
+        mime: typeof msg.mime === "string" ? msg.mime : "image/jpeg",
+        width: Number(msg.width) || 0,
+        height: Number(msg.height) || 0,
+        ts: Number(msg.ts) || Date.now(),
+        data: msg.data,
+      };
+      broadcast(webPeers, out);
       break;
     }
     case "control": {
@@ -172,7 +205,7 @@ function handleMessage(ws, raw) {
         return;
       }
       const action = msg.action;
-      if (!["load", "play", "pause", "seek", "stop"].includes(action)) {
+      if (!CONTROL_ACTIONS.has(action)) {
         ws.send(JSON.stringify({ type: "error", message: "invalid control action" }));
         return;
       }
@@ -182,6 +215,8 @@ function handleMessage(ws, raw) {
         ...(msg.trackUrl != null ? { trackUrl: msg.trackUrl } : {}),
         ...(msg.title != null ? { title: msg.title } : {}),
         ...(msg.positionSec != null ? { positionSec: Number(msg.positionSec) } : {}),
+        ...(msg.x != null ? { x: Number(msg.x) } : {}),
+        ...(msg.y != null ? { y: Number(msg.y) } : {}),
       };
       broadcast(androidPeers, out);
       break;
@@ -216,7 +251,11 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/state") {
-    sendJson(res, 200, { ...lastState, androidConnected: androidPeers.size > 0, webCount: webPeers.size });
+    sendJson(res, 200, {
+      ...lastState,
+      androidConnected: androidPeers.size > 0,
+      webCount: webPeers.size,
+    });
     return;
   }
 

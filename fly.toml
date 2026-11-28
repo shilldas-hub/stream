@@ -1,7 +1,8 @@
-# fly.toml — deploy with: fly launch (or fly apps create) then fly deploy
+# fly.toml — deploy with: fly deploy --app stream-shilldas
+# Live: https://stream-shilldas.fly.dev  /  wss://stream-shilldas.fly.dev/ws
 # Docs: https://fly.io/docs/languages-and-frameworks/node/
 
-app = "vncd-stream"
+app = "stream-shilldas"
 primary_region = "sin"
 
 [build]

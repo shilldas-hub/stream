@@ -1,4 +1,3 @@
-const DRIFT_SEC = 1.5;
 const PING_MS = 20000;
 const RECONNECT_MS = 1500;
 
@@ -7,23 +6,17 @@ const remote = document.getElementById("remote");
 const joinBtn = document.getElementById("joinBtn");
 const connStatus = document.getElementById("connStatus");
 const nowTitle = document.getElementById("nowTitle");
-const nowUrl = document.getElementById("nowUrl");
-const loadForm = document.getElementById("loadForm");
-const trackUrlInput = document.getElementById("trackUrl");
-const trackTitleInput = document.getElementById("trackTitle");
+const nowMeta = document.getElementById("nowMeta");
 const playBtn = document.getElementById("playBtn");
 const pauseBtn = document.getElementById("pauseBtn");
-const stopBtn = document.getElementById("stopBtn");
-const seekRange = document.getElementById("seekRange");
-const posLabel = document.getElementById("posLabel");
-const durLabel = document.getElementById("durLabel");
-const mirror = document.getElementById("mirror");
+const previewWrap = document.getElementById("previewWrap");
+const previewImg = document.getElementById("previewImg");
+const previewPlaceholder = document.getElementById("previewPlaceholder");
 
 let ws = null;
 let pingTimer = null;
 let reconnectTimer = null;
 let joined = false;
-let seekingLocal = false;
 let lastState = null;
 let deviceId = localStorage.getItem("vncd-device-id");
 if (!deviceId) {
@@ -34,14 +27,6 @@ if (!deviceId) {
 function wsUrl() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${location.host}/ws?role=web`;
-}
-
-function formatTime(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return "0:00";
-  const s = Math.floor(sec);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${r.toString().padStart(2, "0")}`;
 }
 
 function setStatus(text, kind) {
@@ -60,77 +45,25 @@ function sendControl(action, extra = {}) {
   send({ type: "control", action, ...extra });
 }
 
-async function unlockAudio() {
-  // iOS requires a user gesture to allow playback later.
-  mirror.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
-  try {
-    await mirror.play();
-  } catch {
-    // ignore — gesture still counts for later load
-  }
-  mirror.pause();
-  mirror.removeAttribute("src");
-  mirror.load();
+function applyState(state) {
+  if (!state) return;
+  lastState = state;
+  const pkg = state.playerPackage || "";
+  const title = state.title || (pkg ? pkg : "Android remote");
+  nowTitle.textContent = title;
+  const bits = [];
+  bits.push(state.playing ? "Playing" : "Idle");
+  bits.push(state.previewEnabled ? "Preview on" : "Preview off");
+  if (pkg) bits.push(pkg);
+  nowMeta.textContent = bits.join(" · ");
 }
 
-function applyMirror(state) {
-  if (!state) return;
-  const url = state.trackUrl || "";
-  const wantPlay = Boolean(state.playing);
-  const targetPos = Number(state.positionSec) || 0;
-  const duration = state.durationSec == null ? null : Number(state.durationSec);
-
-  if (url && mirror.getAttribute("data-url") !== url) {
-    mirror.setAttribute("data-url", url);
-    mirror.src = url;
-    mirror.load();
-  } else if (!url && mirror.src) {
-    mirror.removeAttribute("data-url");
-    mirror.removeAttribute("src");
-    mirror.load();
-  }
-
-  const syncSeek = () => {
-    if (!url) return;
-    const drift = Math.abs((mirror.currentTime || 0) - targetPos);
-    if (drift > DRIFT_SEC) {
-      try {
-        mirror.currentTime = targetPos;
-      } catch {
-        /* not seekable yet */
-      }
-    }
-  };
-
-  if (url) {
-    if (mirror.readyState >= 1) syncSeek();
-    else {
-      const once = () => {
-        syncSeek();
-        mirror.removeEventListener("loadedmetadata", once);
-      };
-      mirror.addEventListener("loadedmetadata", once);
-    }
-  }
-
-  if (wantPlay && url) {
-    const p = mirror.play();
-    if (p && typeof p.catch === "function") p.catch(() => {});
-  } else {
-    mirror.pause();
-  }
-
-  nowTitle.textContent = state.title || (url ? "Playing" : "Nothing playing");
-  nowUrl.textContent = url || "";
-
-  if (!seekingLocal) {
-    const max = duration && duration > 0 ? duration : Math.max(targetPos, mirror.duration || 0, 0);
-    seekRange.max = String(max > 0 ? max : 0);
-    seekRange.value = String(Math.min(targetPos, max || targetPos));
-    seekRange.disabled = !(url && max > 0);
-    posLabel.textContent = formatTime(targetPos);
-    durLabel.textContent = formatTime(max);
-  }
+function showPreview(msg) {
+  if (!msg || !msg.data) return;
+  const mime = msg.mime || "image/jpeg";
+  previewImg.src = `data:${mime};base64,${msg.data}`;
+  previewImg.classList.add("visible");
+  previewPlaceholder.classList.add("hidden");
 }
 
 function handleMessage(raw) {
@@ -151,8 +84,11 @@ function handleMessage(raw) {
       break;
     }
     case "state": {
-      lastState = msg;
-      applyMirror(msg);
+      applyState(msg);
+      break;
+    }
+    case "preview": {
+      showPreview(msg);
       break;
     }
     case "pong":
@@ -208,11 +144,31 @@ function connect() {
   };
 }
 
-joinBtn.addEventListener("click", async () => {
+function normalizedTap(clientX, clientY) {
+  const rect = previewImg.getBoundingClientRect();
+  if (!previewImg.classList.contains("visible") || rect.width <= 0 || rect.height <= 0) {
+    return null;
+  }
+  const x = (clientX - rect.left) / rect.width;
+  const y = (clientY - rect.top) / rect.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  return { x, y };
+}
+
+function onPreviewPointer(ev) {
+  ev.preventDefault();
+  const point = ev.changedTouches ? ev.changedTouches[0] : ev;
+  const coords = normalizedTap(point.clientX, point.clientY);
+  if (!coords) return;
+  sendControl("tap", { x: coords.x, y: coords.y });
+  previewWrap.classList.add("tapped");
+  setTimeout(() => previewWrap.classList.remove("tapped"), 120);
+}
+
+joinBtn.addEventListener("click", () => {
   if (joined) return;
   joined = true;
   joinBtn.disabled = true;
-  await unlockAudio();
   gate.hidden = true;
   gate.classList.add("hidden");
   remote.hidden = false;
@@ -220,76 +176,30 @@ joinBtn.addEventListener("click", async () => {
   connect();
 });
 
-loadForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const trackUrl = trackUrlInput.value.trim();
-  if (!trackUrl) return;
-  const title = trackTitleInput.value.trim() || undefined;
-  sendControl("load", { trackUrl, ...(title ? { title } : {}), positionSec: 0 });
-  // Optimistic local mirror so Safari starts under the same gesture chain when possible
-  applyMirror({
-    trackUrl,
-    title: title || null,
-    positionSec: 0,
-    durationSec: lastState?.durationSec ?? null,
-    playing: true,
-    updatedAt: Date.now(),
-  });
-  sendControl("play");
-});
-
 playBtn.addEventListener("click", () => {
+  sendControl("launch_player");
   sendControl("play");
-  const p = mirror.play();
-  if (p && typeof p.catch === "function") p.catch(() => {});
 });
 
 pauseBtn.addEventListener("click", () => {
   sendControl("pause");
-  mirror.pause();
 });
 
-stopBtn.addEventListener("click", () => {
-  sendControl("stop");
-  mirror.pause();
-  try {
-    mirror.currentTime = 0;
-  } catch {
-    /* ignore */
-  }
+let lastTouchTapMs = 0;
+previewWrap.addEventListener(
+  "touchend",
+  (ev) => {
+    lastTouchTapMs = Date.now();
+    onPreviewPointer(ev);
+  },
+  { passive: false },
+);
+previewWrap.addEventListener("click", (ev) => {
+  // Ignore the synthetic click that follows touchend on mobile.
+  if (Date.now() - lastTouchTapMs < 500) return;
+  onPreviewPointer(ev);
 });
 
-seekRange.addEventListener("pointerdown", () => {
-  seekingLocal = true;
-});
-
-seekRange.addEventListener("pointerup", () => {
-  seekingLocal = false;
-  const positionSec = Number(seekRange.value) || 0;
-  sendControl("seek", { positionSec });
-  try {
-    mirror.currentTime = positionSec;
-  } catch {
-    /* ignore */
-  }
-});
-
-seekRange.addEventListener("change", () => {
-  seekingLocal = false;
-  const positionSec = Number(seekRange.value) || 0;
-  sendControl("seek", { positionSec });
-  try {
-    mirror.currentTime = positionSec;
-  } catch {
-    /* ignore */
-  }
-});
-
-seekRange.addEventListener("input", () => {
-  posLabel.textContent = formatTime(Number(seekRange.value) || 0);
-});
-
-// Polling fallback if WS state is stale (optional soft sync)
 setInterval(async () => {
   if (!joined) return;
   if (ws && ws.readyState === WebSocket.OPEN) return;
@@ -299,7 +209,7 @@ setInterval(async () => {
     const data = await res.json();
     if (data.androidConnected) setStatus("Android connected (poll)", "ok");
     else setStatus("Waiting for Android…", "warn");
-    applyMirror(data);
+    applyState(data);
   } catch {
     /* offline */
   }

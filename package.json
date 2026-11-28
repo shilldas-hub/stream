@@ -1,7 +1,7 @@
 {
   "name": "vncd-stream",
-  "version": "1.0.0",
-  "description": "vncd stream relay — HTTP + WebSocket hub for Android player and Safari/WebView remote + audio mirror",
+  "version": "2.0.0",
+  "description": "vncd stream relay v2 — preview remote hub for Android music app + Material web UI",
   "private": true,
   "type": "module",
   "engines": {
