@@ -52,11 +52,10 @@
         </div>
 
         <div id="previewWrap" class="preview-wrap mdc-elevation--z1" role="button" tabindex="0" aria-label="Android preview — tap to click on device">
-          <img id="previewImg" class="preview-img" alt="Android screen preview" />
+          <canvas id="preview" class="preview-img"></canvas>
           <div id="previewPlaceholder" class="preview-placeholder">
             <span class="material-symbols-outlined" aria-hidden="true">screenshot_monitor</span>
-            <p>Waiting for preview…</p>
-            <p class="hint">Enable screen capture in the Android app</p>
+            <p id="previewText">Waiting for the picture…</p>
           </div>
         </div>
 

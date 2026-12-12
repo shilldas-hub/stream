@@ -179,6 +179,8 @@ body {
 
 .preview-img {
   display: none;
+  position: relative;
+  z-index: 1; /* covers the placeholder once there is a picture */
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -204,10 +206,6 @@ body {
   pointer-events: none;
 }
 
-.preview-placeholder.hidden {
-  display: none;
-}
-
 .preview-placeholder .material-symbols-outlined {
   font-size: 2.5rem;
   opacity: 0.85;
@@ -216,11 +214,6 @@ body {
 .preview-placeholder p {
   margin: 0;
   font-size: 0.95rem;
-}
-
-.preview-placeholder .hint {
-  font-size: 0.8rem;
-  opacity: 0.75;
 }
 
 .transport {

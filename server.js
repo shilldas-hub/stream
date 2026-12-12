@@ -13,7 +13,8 @@ import { WebSocketServer } from "ws";
  * Text frames are JSON (state, control, peers, ping/pong).
  * Binary frames go android -> web; the first byte is the kind:
  *   1 = audio   (whole ADTS AAC frames)
- *   2 = preview (one JPEG)
+ *   2 = preview (one JPEG, from Android app 3.0)
+ *   3 = video   (second byte 1 for a key frame, then H.264)
  *
  * GET /audio.aac?code=... is the same audio as an endless HTTP stream, for
  * browsers that cannot play it through Media Source Extensions.
@@ -26,16 +27,18 @@ const HOST = process.env.HOST || "0.0.0.0";
 
 const KIND_AUDIO = 1;
 const KIND_PREVIEW = 2;
+const KIND_VIDEO = 3;
 const CODE_RE = /^[A-Z0-9]{8,32}$/;
 const CONTROL_ACTIONS = new Set([
-  "launch_player", "play", "pause", "next", "previous", "back", "tap", "swipe",
+  "launch_player", "play", "pause", "next", "previous", "back", "tap", "swipe", "refresh_video",
 ]);
 const COORDS = ["x", "y", "x2", "y2"];
 
 // A slow viewer loses preview pictures first and sound only as a last resort.
 const MAX_PREVIEW_BACKLOG = 256 * 1024;
+const MAX_VIDEO_BACKLOG = 64 * 1024;
 const MAX_AUDIO_BACKLOG = 1024 * 1024;
-const BURST_CHUNKS = 16; // roughly 1.4 s of sound, so HTTP players start quickly
+const BURST_CHUNKS = 10; // roughly 1.7 s of sound, so HTTP players start quickly
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -74,7 +77,11 @@ function broadcastPeers(room) {
 
 function onAndroidBinary(room, data) {
   const kind = data[0];
-  if (data.length < 2 || (kind !== KIND_AUDIO && kind !== KIND_PREVIEW)) return;
+  if (data.length < 2 || ![KIND_AUDIO, KIND_PREVIEW, KIND_VIDEO].includes(kind)) return;
+  if (kind === KIND_VIDEO) {
+    for (const ws of room.webs) sendVideo(room, ws, data);
+    return;
+  }
   const limit = kind === KIND_AUDIO ? MAX_AUDIO_BACKLOG : MAX_PREVIEW_BACKLOG;
   for (const ws of room.webs) {
     if (ws.readyState === 1 && ws.bufferedAmount < limit) ws.send(data, { binary: true });
@@ -90,6 +97,18 @@ function onAndroidBinary(room, data) {
     if (res.writableLength > MAX_AUDIO_BACKLOG) res.destroy();
     else res.write(aac);
   }
+}
+
+/** A viewer that falls behind gets no video until a key frame after it caught up. */
+function sendVideo(room, ws, data) {
+  if (ws.readyState !== 1) return;
+  if (ws.bufferedAmount > MAX_VIDEO_BACKLOG) ws.videoCut = true;
+  if (ws.videoCut) {
+    if (ws.bufferedAmount > 0) return;
+    if (data[1] !== 1) return sendJson(room.android, { type: "control", action: "refresh_video" });
+    ws.videoCut = false;
+  }
+  ws.send(data, { binary: true });
 }
 
 function onText(ws, room, raw) {
@@ -195,6 +214,7 @@ function onConnection(ws, role, code) {
     room.recent = [];
     if (old) old.terminate();
   } else {
+    ws.videoCut = true;
     room.webs.add(ws);
     if (room.state) sendJson(ws, room.state);
     if (room.preview) ws.send(room.preview, { binary: true });

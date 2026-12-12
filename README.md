@@ -27,5 +27,5 @@ Run `npm start`, which uses `server.js`. Keep one machine only: the phone and th
 
 - The phone and the page meet through the pairing code shown in the Android app: `WS /ws?role=android|web&code=CODE`.
 - Text messages are JSON: `state`, `control`, `peers`, `ping`/`pong`.
-- Binary messages go from phone to page. First byte `1` is AAC sound (whole ADTS frames), `2` is a JPEG of the screen.
-- The page plays sound through Media Source Extensions, about a second behind. Where that does not work it switches to `GET /audio.aac?code=CODE`, the same sound as a plain live stream, a few seconds behind.
+- Binary messages go from phone to page. First byte `1` is AAC sound (whole ADTS frames), `3` is H.264 video of the screen (second byte `1` marks a key frame). `2` is a JPEG, from version 3.0 of the app.
+- The page plays sound through Media Source Extensions, one to three seconds behind: it keeps that much in reserve so network hiccups are not heard. Where that does not work it switches to `GET /audio.aac?code=CODE`, the same sound as a plain live stream, a few seconds behind.

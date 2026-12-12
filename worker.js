@@ -6,15 +6,20 @@ import { DurableObject } from "cloudflare:workers";
  */
 
 const KIND_AUDIO = 1;
-const KIND_PREVIEW = 2;
+const KIND_PREVIEW = 2; // one JPEG, from Android app 3.0
+const KIND_VIDEO = 3; // [3][1 if key frame][H.264]
 const CODE_RE = /^[A-Z0-9]{8,32}$/;
 const CONTROL_ACTIONS = new Set([
-  "launch_player", "play", "pause", "next", "previous", "back", "tap", "swipe",
+  "launch_player", "play", "pause", "next", "previous", "back", "tap", "swipe", "refresh_video",
 ]);
 const COORDS = ["x", "y", "x2", "y2"];
-const BURST_CHUNKS = 16; // roughly 1.4 s of sound, so HTTP players start quickly
+const BURST_CHUNKS = 10; // roughly 1.7 s of sound, so HTTP players start quickly
 const MAX_HTTP_BACKLOG = 1024 * 1024;
 const PREVIEW_ACK_MS = 3000;
+// Video frames a viewer may fall behind (it reports every 5) before it is cut
+// off until the next key frame. Keeps a slow connection free for sound.
+const MAX_VIDEO_BEHIND = 15;
+const VIDEO_CAUGHT_UP = 5;
 const PHONE_TIMEOUT_MS = 20000; // the phone reports every 1.5 s
 const VIEWER_TIMEOUT_MS = 70000; // the page pings every 20 s
 
@@ -38,7 +43,7 @@ export default {
 
 export class Room extends DurableObject {
   phone = null; // { ws, seenAt }
-  viewers = new Map(); // ws -> { seenAt, previewSentAt }
+  viewers = new Map(); // ws -> see addViewer
   listeners = new Set(); // stream controllers of /audio.aac
   state = null;
   preview = null;
@@ -102,6 +107,8 @@ export class Room extends DurableObject {
     if (bytes[0] === KIND_PREVIEW) {
       this.preview = bytes;
       for (const [ws, viewer] of this.viewers) this.sendPreview(ws, viewer);
+    } else if (bytes[0] === KIND_VIDEO) {
+      for (const [ws, viewer] of this.viewers) this.sendVideo(ws, viewer, bytes);
     } else if (bytes[0] === KIND_AUDIO) {
       for (const ws of this.viewers.keys()) send(ws, bytes);
       const aac = bytes.slice(1);
@@ -114,7 +121,7 @@ export class Room extends DurableObject {
   // ---------- viewers ----------
 
   addViewer(ws) {
-    const viewer = { seenAt: Date.now(), previewSentAt: 0 };
+    const viewer = { seenAt: Date.now(), previewSentAt: 0, videoSent: 0, videoSeen: 0, videoCut: true };
     this.viewers.set(ws, viewer);
     ws.addEventListener("message", ({ data }) => {
       viewer.seenAt = Date.now();
@@ -137,6 +144,9 @@ export class Room extends DurableObject {
     const msg = parse(raw);
     if (msg?.type === "preview_shown") {
       viewer.previewSentAt = 0;
+    } else if (msg?.type === "video_ack") {
+      viewer.videoSeen = Number(msg.count) || 0;
+      if (viewer.videoCut && viewer.videoSent - viewer.videoSeen < VIDEO_CAUGHT_UP) this.refreshVideo();
     } else if (msg?.type === "ping") {
       send(ws, { type: "pong" });
       if (this.phone && Date.now() - this.phone.seenAt > PHONE_TIMEOUT_MS) this.dropPhone(this.phone);
@@ -156,6 +166,22 @@ export class Room extends DurableObject {
     if (now - viewer.previewSentAt < PREVIEW_ACK_MS) return;
     viewer.previewSentAt = now;
     send(ws, this.preview);
+  }
+
+  sendVideo(ws, viewer, bytes) {
+    const behind = viewer.videoSent - viewer.videoSeen;
+    if (behind > MAX_VIDEO_BEHIND) viewer.videoCut = true;
+    if (viewer.videoCut) {
+      if (bytes[1] !== 1 || behind >= VIDEO_CAUGHT_UP) return;
+      viewer.videoCut = false;
+    }
+    viewer.videoSent++;
+    send(ws, bytes);
+  }
+
+  /** The phone answers with a fresh key frame. */
+  refreshVideo() {
+    if (this.phone) send(this.phone.ws, { type: "control", action: "refresh_video" });
   }
 
   /** Otherwise the phone would keep streaming to a viewer that vanished. */

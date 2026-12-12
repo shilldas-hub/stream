@@ -1,9 +1,11 @@
 import { LiveAudio } from "./live-audio.js";
+import { ScreenView } from "./screen-view.js";
 
 const $ = (id) => document.getElementById(id);
 const CODE_RE = /^[A-Z0-9]{8,32}$/;
 const KIND_AUDIO = 1;
-const KIND_PREVIEW = 2;
+const KIND_JPEG = 2; // Android app 3.0
+const KIND_VIDEO = 3;
 
 let ws = null;
 let code = "";
@@ -11,7 +13,8 @@ let audio = null;
 let androidConnected = false;
 let state = null;
 let soundOn = true;
-let previewUrl = null;
+
+const screen = new ScreenView($("preview"), (msg) => sendJson(msg), (ratio) => $("previewWrap").style.setProperty("--ratio", String(ratio)));
 
 // ---------- joining ----------
 
@@ -46,6 +49,7 @@ function connect() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(`${proto}//${location.host}/ws?role=web&code=${code}`);
   ws.binaryType = "arraybuffer";
+  screen.reset();
   ws.onmessage = (ev) => (typeof ev.data === "string" ? onJson(JSON.parse(ev.data)) : onBinary(new Uint8Array(ev.data)));
   const ping = setInterval(() => sendJson({ type: "ping" }), 20000);
   ws.onclose = () => {
@@ -71,8 +75,9 @@ function onJson(msg) {
 
 function onBinary(bytes) {
   if (bytes[0] === KIND_AUDIO) audio.push(bytes.subarray(1));
-  else if (bytes[0] === KIND_PREVIEW) {
-    showPreview(bytes.subarray(1));
+  else if (bytes[0] === KIND_VIDEO) screen.pushVideo(bytes[1] === 1, bytes.subarray(2));
+  else if (bytes[0] === KIND_JPEG) {
+    screen.pushJpeg(bytes.subarray(1));
     sendJson({ type: "preview_shown" }); // asks the relay for the next one
   }
 }
@@ -92,10 +97,10 @@ function setStatus(text, kind) {
 function renderState() {
   $("nowTitle").textContent = state?.playerName || "Waiting for Android…";
   $("nowMeta").textContent = !state ? "" : state.playing ? "Playing on Android" : "Nothing playing";
-  if (state && !state.sharing) {
-    $("previewPlaceholder").classList.remove("hidden");
-    $("previewImg").classList.remove("visible");
-  }
+  if (state && !state.sharing) $("preview").classList.remove("visible");
+  $("previewText").textContent = !screen.supported ? "The picture needs iOS 16.4 or newer. Sound still works."
+    : state?.videoError ? `Android could not send the picture: ${state.videoError}`
+    : "Waiting for the picture…";
   renderSound();
 }
 
@@ -111,6 +116,7 @@ function soundStatus() {
     case "blocked": return [`${state.playerName || "This music app"} does not allow its sound to be captured. Choose Microphone in the Android app instead.`, "volume_off", "warn"];
     case "silent": return ["Connected. Nothing is playing on Android.", "volume_up", ""];
   }
+  if (audio.filling && audio.mode === "fast") return ["Buffering sound…", "hourglass_empty", ""];
   if (!audio.playing) return ["Sound is arriving, starting player…", "hourglass_empty", ""];
   const delay = audio.delay;
   return [delay === null ? "Sound on" : `Sound on, ${delay.toFixed(1)} s buffered`, "volume_up", "ok"];
@@ -157,18 +163,6 @@ if ("mediaSession" in navigator) {
 // ---------- preview ----------
 
 const wrap = $("previewWrap");
-const img = $("previewImg");
-img.addEventListener("load", () => wrap.style.setProperty("--ratio", String(img.naturalWidth / img.naturalHeight)));
-
-function showPreview(jpeg) {
-  const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
-  img.src = url;
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = url;
-  img.classList.add("visible");
-  $("previewPlaceholder").classList.add("hidden");
-}
-
 const clamp = (n) => Math.min(1, Math.max(0, n));
 function pointAt(ev) {
   const r = wrap.getBoundingClientRect();

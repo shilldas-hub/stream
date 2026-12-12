@@ -42,6 +42,13 @@ const frame = Buffer.from([1, 0xff, 0xf1, 0x4c, 0x80, 1, 0x1f, 0xfc, 9]);
 android.send(frame);
 assert.deepEqual(await until(() => web.got.find(Buffer.isBuffer), "audio over ws"), frame);
 
+const delta = Buffer.from([3, 0, 7]);
+const key = Buffer.from([3, 1, 8]);
+android.send(delta); // a viewer cannot use video before its first key frame
+android.send(key);
+await until(() => web.got.some((m) => Buffer.isBuffer(m) && m.equals(key)), "video key frame");
+assert.ok(!web.got.some((m) => Buffer.isBuffer(m) && m.equals(delta)), "no video before a key frame");
+
 const http = await fetch(`${BASE}/audio.aac?code=${CODE}`);
 assert.equal(http.headers.get("content-type"), "audio/aac");
 const reader = http.body.getReader();

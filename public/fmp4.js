@@ -82,7 +82,7 @@ export function mediaSegment(sequence, firstSample, frames) {
   return concat([moof, box("mdat", ...frames)]);
 }
 
-function concat(parts) {
+export function concat(parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
   for (const p of parts) { out.set(p, at); at += p.length; }

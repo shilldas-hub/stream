@@ -1,17 +1,20 @@
-import { parseAdts, initSegment, mediaSegment, SAMPLES_PER_FRAME } from "./fmp4.js";
+import { concat, parseAdts, initSegment, mediaSegment, SAMPLES_PER_FRAME } from "./fmp4.js";
 
 const TYPE = 'audio/mp4; codecs="mp4a.40.2"';
 // iPhone Safari has ManagedMediaSource (iOS 17.1+) and no plain MediaSource.
 const Source = window.ManagedMediaSource || window.MediaSource;
-const START_BUFFER = 0.35;
-const TARGET_DELAY = 1.2;
-const MAX_DELAY = 4;
+// Sound held in reserve, in seconds. A network pause shorter than this is not
+// heard. Every time the reserve runs out it grows, up to the maximum.
+const RESERVE_START = 1.2;
+const RESERVE_STEP = 0.6;
+const RESERVE_MAX = 3;
+const MAX_EXTRA_DELAY = 5;
 const FAST_STUCK_MS = 7000;
 const HTTP_STUCK_MS = 20000;
 
 /**
  * Plays the phone's sound in one <audio> element.
- *   "fast": frames from the WebSocket through MediaSource, about a second behind.
+ *   "fast": frames from the WebSocket through MediaSource, one to three seconds behind.
  *   "http": the endless /audio.aac stream, several seconds behind, plays anywhere.
  * Starts fast and moves to http on its own when sound arrives but does not play.
  * start() must be called from a tap: iOS refuses to begin sound otherwise.
@@ -23,8 +26,11 @@ export class LiveAudio {
     this.mode = "off";
     this.blocked = false; // the browser wants another tap
     this.lastDataAt = 0;
+    this.reserve = RESERVE_START;
+    this.dropouts = 0;
     el.disableRemotePlayback = true; // required by ManagedMediaSource
     el.addEventListener("error", () => this.mode === "fast" && this.useHttp());
+    el.addEventListener("waiting", () => this.refill());
     setInterval(() => this.tick(), 500);
   }
 
@@ -44,6 +50,8 @@ export class LiveAudio {
   useFast() {
     this.mode = "fast";
     this.queue = [];
+    this.queuedSamples = 0;
+    this.filling = true; // hold sound back until there is enough in reserve
     this.buffer = null;
     this.config = null;
     this.sequence = 1;
@@ -91,16 +99,30 @@ export class LiveAudio {
     }
     this.queue.push(mediaSegment(this.sequence++, this.samples, frames));
     this.samples += frames.length * SAMPLES_PER_FRAME;
+    this.queuedSamples += frames.length * SAMPLES_PER_FRAME;
     this.pump();
+  }
+
+  /** The player ran dry: build the reserve up again rather than stutter along. */
+  refill() {
+    if (this.mode !== "fast" || this.filling || !this.source || this.delay === null || this.delay > 0.2) return;
+    this.filling = true;
+    this.dropouts++;
+    this.reserve = Math.min(RESERVE_MAX, this.reserve + RESERVE_STEP);
   }
 
   pump() {
     const sb = this.buffer;
     if (!sb || sb.updating || this.source?.readyState !== "open") return;
+    if (this.filling) {
+      if (!this.config || this.queuedSamples / this.config.sampleRate < this.reserve) return;
+      this.filling = false;
+    }
     try {
       if (this.queue.length) {
-        sb.appendBuffer(this.queue[0]);
-        this.queue.shift();
+        sb.appendBuffer(concat(this.queue));
+        this.queue = [];
+        this.queuedSamples = 0;
       } else if (sb.buffered.length && this.el.currentTime - sb.buffered.start(0) > 30) {
         sb.remove(0, this.el.currentTime - 10);
       }
@@ -134,12 +156,15 @@ export class LiveAudio {
       const b = this.el.buffered;
       const end = b.end(b.length - 1);
       const outside = now < b.start(b.length - 1);
-      if (this.delay > MAX_DELAY || outside) this.el.currentTime = Math.max(b.start(b.length - 1), end - START_BUFFER);
-      this.el.playbackRate = this.delay > TARGET_DELAY ? 1.06 : 1;
+      const extra = this.delay - this.reserve;
+      if (extra > MAX_EXTRA_DELAY || outside) this.el.currentTime = Math.max(b.start(b.length - 1), end - this.reserve);
+      // Catch up gently after a hiccup; 3% is too little to notice.
+      else if (extra > 1) this.el.playbackRate = 1.03;
+      else if (extra < 0.1) this.el.playbackRate = 1;
     }
 
     // Sound is arriving but the player is not moving.
-    if (this.advancing || !this.receiving || this.blocked) {
+    if (this.advancing || !this.receiving || this.blocked || (this.mode === "fast" && this.filling)) {
       this.stuckSince = 0;
       return;
     }

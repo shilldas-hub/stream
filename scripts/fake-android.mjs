@@ -10,19 +10,47 @@ const code = process.argv[2] || "TESTCODE";
 const input = process.argv[3] ? ["-stream_loop", "-1", "-i", process.argv[3]] : ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"];
 
 const ws = new WebSocket(`${base}/ws?role=android&code=${code}`);
+let viewers = 0;
+let video = null;
+let videoStartedAt = 0;
+let videoTimer = null;
+
+/** A new encoder starts with a key frame. Sends one access unit per message. */
+function startVideo() {
+  clearTimeout(videoTimer);
+  const wait = videoStartedAt + 1000 - Date.now();
+  if (wait > 0) return void (videoTimer = setTimeout(startVideo, wait));
+  videoStartedAt = Date.now();
+  video?.kill();
+  const mine = video = spawn("ffmpeg", ["-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=480x1072:rate=10", "-pix_fmt", "yuv420p",
+    "-c:v", "libx264", "-profile:v", "baseline", "-preset", "veryfast", "-tune", "zerolatency", "-b:v", "400k", "-maxrate", "400k", "-bufsize", "400k",
+    "-g", "600", "-x264-params", "aud=1:sliced-threads=0", "-f", "h264", "-flush_packets", "1", "-"]);
+  const AUD = Buffer.from([0, 0, 0, 1, 9]);
+  let rest = Buffer.alloc(0);
+  video.stdout.on("data", (d) => {
+    if (video !== mine) return;
+    rest = Buffer.concat([rest, d]);
+    for (let next; (next = rest.indexOf(AUD, 5)) > 0; rest = rest.subarray(next)) {
+      const unit = rest.subarray(0, next);
+      const key = unit.includes(Buffer.from([0, 0, 0, 1, 0x67])) ? 1 : 0;
+      ws.send(Buffer.concat([Buffer.from([3, key]), unit]));
+    }
+  });
+}
+
 ws.on("message", (d) => {
   const msg = JSON.parse(d);
   if (msg.type === "control") console.log("control", JSON.stringify(msg));
+  const joined = msg.type === "peers" && msg.webCount > viewers;
+  if (msg.type === "peers") viewers = msg.webCount;
+  if (joined || msg.action === "refresh_video") startVideo();
 });
 ws.on("open", () => {
   const state = () => ws.send(JSON.stringify({ type: "state", playing: true, playerName: "Test tone", sharing: true, audio: "ok" }));
   state();
   setInterval(state, 2000);
 
-  const shot = spawn("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=360x800", "-frames:v", "1", "-f", "mjpeg", "-"]);
-  const parts = [];
-  shot.stdout.on("data", (d) => parts.push(d));
-  shot.on("close", () => ws.send(Buffer.concat([Buffer.from([2]), ...parts])));
+  startVideo();
 
   const enc = spawn("ffmpeg", ["-v", "error", "-re", ...input, "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", "-flush_packets", "1", "-f", "adts", "-"]);
   enc.stderr.pipe(process.stderr);
