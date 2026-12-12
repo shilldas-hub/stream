@@ -47,7 +47,9 @@ function connect() {
   ws = new WebSocket(`${proto}//${location.host}/ws?role=web&code=${code}`);
   ws.binaryType = "arraybuffer";
   ws.onmessage = (ev) => (typeof ev.data === "string" ? onJson(JSON.parse(ev.data)) : onBinary(new Uint8Array(ev.data)));
+  const ping = setInterval(() => sendJson({ type: "ping" }), 20000);
   ws.onclose = () => {
+    clearInterval(ping);
     androidConnected = false;
     setStatus("Disconnected, retrying…", "bad");
     setTimeout(connect, 1500);
@@ -69,12 +71,16 @@ function onJson(msg) {
 
 function onBinary(bytes) {
   if (bytes[0] === KIND_AUDIO) audio.push(bytes.subarray(1));
-  else if (bytes[0] === KIND_PREVIEW) showPreview(bytes.subarray(1));
+  else if (bytes[0] === KIND_PREVIEW) {
+    showPreview(bytes.subarray(1));
+    sendJson({ type: "preview_shown" }); // asks the relay for the next one
+  }
 }
 
-function send(action, extra) {
-  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "control", action, ...extra }));
+function sendJson(msg) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
+const send = (action, extra) => sendJson({ type: "control", action, ...extra });
 
 // ---------- status ----------
 

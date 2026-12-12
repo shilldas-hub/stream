@@ -1,0 +1,11 @@
+{
+  // Cloudflare reads this on every push. The name must stay "stream" so it
+  // deploys to stream.ksshilldas.workers.dev.
+  "name": "stream",
+  "main": "worker.js",
+  "compatibility_date": "2026-06-01",
+  // Files in public/ are served directly; everything else goes to worker.js.
+  "assets": { "directory": "./public" },
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

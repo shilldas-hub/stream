@@ -13,9 +13,15 @@ npm run fake:android # pretend phone playing a test tone, code TESTCODE (needs f
 
 `PORT` and `HOST` can be set in the environment. `GET /health` answers `{"ok":true,"version":3}`.
 
-## Deploy on Fly.io
+## Deploy on Cloudflare (in use)
 
-Push to the repository connected to Fly, or run `fly deploy --app stream-shilldas`. Keep one machine only: the phone and the page must reach the same one.
+Every push to `main` deploys to https://stream.ksshilldas.workers.dev. `wrangler.jsonc` tells Cloudflare to run `worker.js` and serve `public/`. Cloudflare cannot run `server.js`.
+
+To try the Cloudflare version on your computer: `npm run dev:cloudflare`.
+
+## Deploy on a Node host such as Fly.io
+
+Run `npm start`, which uses `server.js`. Keep one machine only: the phone and the page must reach the same one.
 
 ## How it works
 
