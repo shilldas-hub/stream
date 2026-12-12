@@ -1,7 +1,7 @@
 {
   "name": "vncd-stream",
-  "version": "2.0.0",
-  "description": "vncd stream relay v2 — preview remote hub for Android music app + Material web UI",
+  "version": "3.0.0",
+  "description": "vncd relay: Android screen preview, control and live sound in the browser",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "smoke:ws": "node scripts/smoke-ws.mjs"
+    "smoke:ws": "node scripts/smoke-ws.mjs",
+    "fake:android": "node scripts/fake-android.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

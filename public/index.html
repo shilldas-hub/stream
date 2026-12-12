@@ -22,8 +22,12 @@
         <p class="brand">vncd stream</p>
         <h1 class="mdc-typography--headline5">Remote preview</h1>
         <p class="lede mdc-typography--body1">
-          Control your Android music app from this phone. Sound plays on Android — this page is visual only.
+          See, control and hear your Android music app on this phone.
         </p>
+        <label class="code-label" for="codeInput">Pairing code from the Android app</label>
+        <input id="codeInput" class="code-input" type="text" maxlength="32" autocapitalize="characters"
+               autocomplete="off" autocorrect="off" spellcheck="false" placeholder="ABCD2345" />
+        <p id="codeError" class="code-error" role="alert"></p>
         <button type="button" id="joinBtn" class="mdc-button mdc-button--unelevated mdc-button--touch join-btn">
           <span class="mdc-button__ripple"></span>
           <span class="material-symbols-outlined mdc-button__icon" aria-hidden="true">touch_app</span>
@@ -57,27 +61,36 @@
         </div>
 
         <div class="transport" aria-label="Playback controls">
-          <button type="button" id="playBtn" class="mdc-fab mdc-fab--extended" aria-label="Play">
-            <span class="mdc-fab__ripple"></span>
-            <span class="material-symbols-outlined mdc-fab__icon" aria-hidden="true">play_arrow</span>
-            <span class="mdc-fab__label">Play</span>
+          <button type="button" id="backBtn" class="icon-btn" aria-label="Back on Android">
+            <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>
           </button>
-          <button type="button" id="pauseBtn" class="mdc-button mdc-button--outlined mdc-button--touch">
-            <span class="mdc-button__ripple"></span>
-            <span class="material-symbols-outlined mdc-button__icon" aria-hidden="true">pause</span>
-            <span class="mdc-button__label">Pause</span>
+          <button type="button" id="prevBtn" class="icon-btn" aria-label="Previous track">
+            <span class="material-symbols-outlined" aria-hidden="true">skip_previous</span>
+          </button>
+          <button type="button" id="playBtn" class="icon-btn primary" aria-label="Open music app and play">
+            <span class="material-symbols-outlined" aria-hidden="true">play_arrow</span>
+          </button>
+          <button type="button" id="pauseBtn" class="icon-btn" aria-label="Pause">
+            <span class="material-symbols-outlined" aria-hidden="true">pause</span>
+          </button>
+          <button type="button" id="nextBtn" class="icon-btn" aria-label="Next track">
+            <span class="material-symbols-outlined" aria-hidden="true">skip_next</span>
           </button>
         </div>
 
+        <button type="button" id="soundBtn" class="sound-btn">
+          <span id="soundIcon" class="material-symbols-outlined" aria-hidden="true">volume_up</span>
+          <span id="soundText" role="status">Waiting for sound…</span>
+        </button>
+
         <p class="help-note mdc-typography--caption">
-          <span class="material-symbols-outlined help-icon" aria-hidden="true">info</span>
-          Play opens your chosen music app on Android. Tap the preview to tap that spot on the phone.
-          Enable <strong>Accessibility</strong> + <strong>screen capture</strong> in the APK. Audio stays on Android.
+          Play opens your music app on Android. Tap the preview to tap the phone, or swipe it to scroll.
         </p>
       </div>
     </section>
   </main>
 
+  <audio id="audio" playsinline></audio>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

@@ -159,13 +159,14 @@ body {
 
 .preview-wrap {
   position: relative;
-  width: 100%;
-  aspect-ratio: 9 / 16;
-  max-height: min(58vh, 520px);
+  /* --ratio is the real shape of the phone screen, so taps land where you touch. */
+  width: min(100%, calc(58vh * var(--ratio, 0.5)));
+  aspect-ratio: var(--ratio, 0.5);
+  touch-action: none;
   background: #10201c;
   border-radius: 12px;
   overflow: hidden;
-  margin-bottom: 1.1rem;
+  margin: 0 auto 1.1rem;
   cursor: pointer;
   user-select: none;
   transition: box-shadow 0.12s ease, transform 0.12s ease;
@@ -223,33 +224,101 @@ body {
 }
 
 .transport {
-  display: grid;
-  grid-template-columns: 1.4fr 1fr;
-  gap: 0.65rem;
-  margin-bottom: 1rem;
+  display: flex;
+  justify-content: space-between;
   align-items: center;
+  margin-bottom: 0.85rem;
 }
 
-.mdc-fab--extended {
-  background-color: var(--mdc-theme-primary);
+.icon-btn {
+  width: 52px;
+  height: 52px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--mdc-theme-surface);
+  color: var(--mdc-theme-primary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.icon-btn:active {
+  background: #b2dfdb;
+}
+
+.icon-btn.primary {
+  width: 64px;
+  height: 64px;
+  background: var(--mdc-theme-primary);
   color: var(--mdc-theme-on-primary);
-  justify-self: stretch;
+}
+
+.icon-btn.primary .material-symbols-outlined {
+  font-size: 2rem;
+}
+
+.sound-btn {
   width: 100%;
+  min-height: 52px;
+  padding: 0.65rem 1rem;
+  margin-bottom: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border: 0;
+  border-radius: 12px;
+  background: var(--mdc-theme-surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sound-btn.ok .material-symbols-outlined {
+  color: var(--ok);
+}
+
+.sound-btn.warn {
+  color: var(--warn);
+}
+
+.sound-btn.ask {
+  background: var(--mdc-theme-primary);
+  color: var(--mdc-theme-on-primary);
+}
+
+.code-label {
+  display: block;
+  margin-bottom: 0.4rem;
+  font-size: 0.875rem;
+  color: var(--ink-soft);
+}
+
+.code-input {
+  width: 100%;
+  height: 52px;
+  border: 1px solid #8aa39f;
+  border-radius: 8px;
+  font: 500 1.3rem/1 ui-monospace, Menlo, Consolas, monospace;
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: #fff;
+}
+
+.code-error {
+  min-height: 1.2rem;
+  margin: 0.35rem 0 0.6rem;
+  font-size: 0.85rem;
+  color: var(--danger);
 }
 
 .help-note {
   margin: 0;
   color: var(--mute);
   line-height: 1.45;
-  display: flex;
-  gap: 0.4rem;
-  align-items: flex-start;
-}
-
-.help-icon {
-  font-size: 1.1rem;
-  flex-shrink: 0;
-  margin-top: 0.05rem;
 }
 
 @keyframes rise {

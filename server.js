@@ -4,314 +4,231 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 
+/*
+ * vncd relay v3
+ *
+ * One Android phone and any number of web pages meet in a "room" named by the
+ * pairing code shown in the Android app.
+ *
+ * Text frames are JSON (state, control, peers, ping/pong).
+ * Binary frames go android -> web; the first byte is the kind:
+ *   1 = audio   (whole ADTS AAC frames)
+ *   2 = preview (one JPEG)
+ *
+ * GET /audio.aac?code=... is the same audio as an endless HTTP stream, for
+ * browsers that cannot play it through Media Source Extensions.
+ */
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "0.0.0.0";
 
-/** @type {{ trackUrl: string|null, title: string|null, positionSec: number, durationSec: number|null, playing: boolean, playerPackage: string|null, previewEnabled: boolean, updatedAt: number }} */
-let lastState = {
-  trackUrl: null,
-  title: null,
-  positionSec: 0,
-  durationSec: null,
-  playing: false,
-  playerPackage: null,
-  previewEnabled: false,
-  updatedAt: Date.now(),
-};
-
-/** @type {Set<import('ws').WebSocket>} */
-const androidPeers = new Set();
-/** @type {Set<import('ws').WebSocket>} */
-const webPeers = new Set();
-
+const KIND_AUDIO = 1;
+const KIND_PREVIEW = 2;
+const CODE_RE = /^[A-Z0-9]{8,32}$/;
 const CONTROL_ACTIONS = new Set([
-  "load",
-  "play",
-  "pause",
-  "seek",
-  "stop",
-  "launch_player",
-  "tap",
+  "launch_player", "play", "pause", "next", "previous", "back", "tap", "swipe",
 ]);
+const COORDS = ["x", "y", "x2", "y2"];
+
+// A slow viewer loses preview pictures first and sound only as a last resort.
+const MAX_PREVIEW_BACKLOG = 256 * 1024;
+const MAX_AUDIO_BACKLOG = 1024 * 1024;
+const BURST_CHUNKS = 16; // roughly 1.4 s of sound, so HTTP players start quickly
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
-  ".ico": "image/x-icon",
-  ".woff2": "font/woff2",
 };
 
-function sendJson(res, status, body) {
-  const data = JSON.stringify(body);
-  res.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*",
-  });
-  res.end(data);
+/** @type {Map<string, {android: any, webs: Set<any>, listeners: Set<any>, state: any, preview: Buffer|null, recent: Buffer[]}>} */
+const rooms = new Map();
+
+function getRoom(code) {
+  let room = rooms.get(code);
+  if (!room) {
+    room = { android: null, webs: new Set(), listeners: new Set(), state: null, preview: null, recent: [] };
+    rooms.set(code, room);
+  }
+  return room;
 }
 
-function safeJoinPublic(urlPath) {
-  const decoded = decodeURIComponent((urlPath || "/").split("?")[0]);
-  const rel = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
-  const full = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!full.startsWith(PUBLIC_DIR)) return null;
-  return full;
+function dropRoomIfEmpty(code) {
+  const room = rooms.get(code);
+  if (room && !room.android && !room.webs.size && !room.listeners.size) rooms.delete(code);
 }
 
-function serveStatic(req, res) {
-  const filePath = safeJoinPublic(req.url || "/");
-  if (!filePath) {
-    res.writeHead(403).end("Forbidden");
+function sendJson(ws, msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function broadcastPeers(room) {
+  const msg = { type: "peers", androidConnected: !!room.android, webCount: room.webs.size + room.listeners.size };
+  sendJson(room.android, msg);
+  for (const ws of room.webs) sendJson(ws, msg);
+}
+
+function onAndroidBinary(room, data) {
+  const kind = data[0];
+  if (data.length < 2 || (kind !== KIND_AUDIO && kind !== KIND_PREVIEW)) return;
+  const limit = kind === KIND_AUDIO ? MAX_AUDIO_BACKLOG : MAX_PREVIEW_BACKLOG;
+  for (const ws of room.webs) {
+    if (ws.readyState === 1 && ws.bufferedAmount < limit) ws.send(data, { binary: true });
+  }
+  if (kind === KIND_PREVIEW) {
+    room.preview = data;
     return;
   }
-  fs.readFile(filePath, (err, data) => {
-    if (err) {
-      if (err.code === "ENOENT") {
-        res.writeHead(404).end("Not found");
-        return;
-      }
-      res.writeHead(500).end("Error");
-      return;
+  const aac = data.subarray(1);
+  room.recent.push(aac);
+  if (room.recent.length > BURST_CHUNKS) room.recent.shift();
+  for (const res of room.listeners) {
+    if (res.writableLength > MAX_AUDIO_BACKLOG) res.destroy();
+    else res.write(aac);
+  }
+}
+
+function onText(ws, room, raw) {
+  let msg;
+  try {
+    msg = JSON.parse(String(raw));
+  } catch {
+    return sendJson(ws, { type: "error", message: "invalid JSON" });
+  }
+  if (msg?.type === "ping") return sendJson(ws, { type: "pong" });
+
+  if (msg?.type === "state" && ws.role === "android") {
+    room.state = msg;
+    for (const web of room.webs) sendJson(web, msg);
+    return;
+  }
+
+  if (msg?.type === "control" && ws.role === "web") {
+    if (!CONTROL_ACTIONS.has(msg.action)) return sendJson(ws, { type: "error", message: "invalid control action" });
+    const out = { type: "control", action: msg.action };
+    for (const key of COORDS) {
+      const n = Number(msg[key]);
+      if (msg[key] != null && n >= 0 && n <= 1) out[key] = n;
     }
-    const ext = path.extname(filePath).toLowerCase();
+    sendJson(room.android, out);
+  }
+}
+
+function serveAudio(req, res, code) {
+  const room = getRoom(code);
+  res.writeHead(200, {
+    "Content-Type": "audio/aac",
+    "Cache-Control": "no-store, no-transform",
+    "X-Accel-Buffering": "no",
+  });
+  res.flushHeaders();
+  for (const chunk of room.recent) res.write(chunk);
+  room.listeners.add(res);
+  broadcastPeers(room);
+  res.on("close", () => {
+    room.listeners.delete(res);
+    broadcastPeers(room);
+    dropRoomIfEmpty(code);
+  });
+}
+
+function serveStatic(pathname, res) {
+  let rel;
+  try {
+    rel = decodeURIComponent(pathname);
+  } catch {
+    return res.writeHead(400).end("Bad request");
+  }
+  const full = path.join(PUBLIC_DIR, rel === "/" ? "index.html" : rel);
+  if (!full.startsWith(PUBLIC_DIR + path.sep)) return res.writeHead(403).end("Forbidden");
+  fs.readFile(full, (err, data) => {
+    if (err) return res.writeHead(404).end("Not found");
     res.writeHead(200, {
-      "Content-Type": MIME[ext] || "application/octet-stream",
-      "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=3600",
+      "Content-Type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream",
+      "Cache-Control": "no-cache",
     });
     res.end(data);
   });
 }
 
-function peersPayload() {
-  return {
-    type: "peers",
-    androidConnected: androidPeers.size > 0,
-    webCount: webPeers.size,
-  };
-}
-
-function broadcast(peers, msg) {
-  const raw = typeof msg === "string" ? msg : JSON.stringify(msg);
-  for (const ws of peers) {
-    if (ws.readyState === 1) ws.send(raw);
-  }
-}
-
-function broadcastPeers() {
-  const payload = peersPayload();
-  broadcast(androidPeers, payload);
-  broadcast(webPeers, payload);
-}
-
-function roleOf(ws) {
-  return ws.__role || null;
-}
-
-function removePeer(ws) {
-  const role = roleOf(ws);
-  if (role === "android") androidPeers.delete(ws);
-  if (role === "web") webPeers.delete(ws);
-}
-
-function assignRole(ws, role) {
-  removePeer(ws);
-  ws.__role = role;
-  if (role === "android") androidPeers.add(ws);
-  else if (role === "web") webPeers.add(ws);
-}
-
-function handleMessage(ws, raw) {
-  let msg;
-  try {
-    msg = JSON.parse(String(raw));
-  } catch {
-    ws.send(JSON.stringify({ type: "error", message: "invalid JSON" }));
-    return;
-  }
-
-  if (!msg || typeof msg !== "object" || typeof msg.type !== "string") {
-    ws.send(JSON.stringify({ type: "error", message: "missing type" }));
-    return;
-  }
-
-  switch (msg.type) {
-    case "hello": {
-      const role = msg.role === "android" || msg.role === "web" ? msg.role : null;
-      if (!role) {
-        ws.send(JSON.stringify({ type: "error", message: "hello requires role android|web" }));
-        return;
-      }
-      if (ws.__role && ws.__role !== role) {
-        assignRole(ws, role);
-      } else if (!ws.__role) {
-        assignRole(ws, role);
-      }
-      ws.__deviceId = typeof msg.deviceId === "string" ? msg.deviceId : null;
-      ws.send(JSON.stringify(peersPayload()));
-      if (role === "web") {
-        ws.send(JSON.stringify({ type: "state", ...lastState }));
-      }
-      broadcastPeers();
-      break;
-    }
-    case "state": {
-      if (roleOf(ws) !== "android") {
-        ws.send(JSON.stringify({ type: "error", message: "state only from android" }));
-        return;
-      }
-      lastState = {
-        trackUrl: msg.trackUrl ?? null,
-        title: msg.title ?? null,
-        positionSec: Number(msg.positionSec) || 0,
-        durationSec: msg.durationSec == null ? null : Number(msg.durationSec),
-        playing: Boolean(msg.playing),
-        playerPackage: msg.playerPackage ?? null,
-        previewEnabled: Boolean(msg.previewEnabled),
-        updatedAt: Number(msg.updatedAt) || Date.now(),
-      };
-      broadcast(webPeers, { type: "state", ...lastState });
-      break;
-    }
-    case "preview": {
-      if (roleOf(ws) !== "android") {
-        ws.send(JSON.stringify({ type: "error", message: "preview only from android" }));
-        return;
-      }
-      if (typeof msg.data !== "string" || !msg.data) {
-        ws.send(JSON.stringify({ type: "error", message: "preview requires data" }));
-        return;
-      }
-      const out = {
-        type: "preview",
-        mime: typeof msg.mime === "string" ? msg.mime : "image/jpeg",
-        width: Number(msg.width) || 0,
-        height: Number(msg.height) || 0,
-        ts: Number(msg.ts) || Date.now(),
-        data: msg.data,
-      };
-      broadcast(webPeers, out);
-      break;
-    }
-    case "control": {
-      if (roleOf(ws) !== "web") {
-        ws.send(JSON.stringify({ type: "error", message: "control only from web" }));
-        return;
-      }
-      const action = msg.action;
-      if (!CONTROL_ACTIONS.has(action)) {
-        ws.send(JSON.stringify({ type: "error", message: "invalid control action" }));
-        return;
-      }
-      const out = {
-        type: "control",
-        action,
-        ...(msg.trackUrl != null ? { trackUrl: msg.trackUrl } : {}),
-        ...(msg.title != null ? { title: msg.title } : {}),
-        ...(msg.positionSec != null ? { positionSec: Number(msg.positionSec) } : {}),
-        ...(msg.x != null ? { x: Number(msg.x) } : {}),
-        ...(msg.y != null ? { y: Number(msg.y) } : {}),
-      };
-      broadcast(androidPeers, out);
-      break;
-    }
-    case "ping": {
-      ws.send(JSON.stringify({ type: "pong" }));
-      break;
-    }
-    case "pong":
-      break;
-    default:
-      ws.send(JSON.stringify({ type: "error", message: `unknown type: ${msg.type}` }));
-  }
-}
-
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-
-  if (req.method === "OPTIONS") {
-    res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    });
-    res.end();
-    return;
+  const url = new URL(req.url || "/", "http://localhost");
+  if (req.method !== "GET") return res.writeHead(405).end("Method not allowed");
+  if (url.pathname === "/health") {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    return res.end(JSON.stringify({ ok: true, version: 3 }));
   }
-
-  if (req.method === "GET" && url.pathname === "/health") {
-    sendJson(res, 200, { ok: true });
-    return;
+  if (url.pathname === "/audio.aac") {
+    const code = url.searchParams.get("code") || "";
+    if (!CODE_RE.test(code)) return res.writeHead(400).end("Missing pairing code");
+    return serveAudio(req, res, code);
   }
-
-  if (req.method === "GET" && url.pathname === "/api/state") {
-    sendJson(res, 200, {
-      ...lastState,
-      androidConnected: androidPeers.size > 0,
-      webCount: webPeers.size,
-    });
-    return;
-  }
-
-  if (req.method === "GET") {
-    serveStatic(req, res);
-    return;
-  }
-
-  res.writeHead(405).end("Method not allowed");
+  serveStatic(url.pathname, res);
 });
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
 
 server.on("upgrade", (req, socket, head) => {
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  if (url.pathname !== "/ws") {
-    socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-    socket.destroy();
+  const url = new URL(req.url || "/", "http://localhost");
+  const role = url.searchParams.get("role");
+  const code = url.searchParams.get("code") || "";
+  if (url.pathname !== "/ws" || !["android", "web"].includes(role) || !CODE_RE.test(code)) {
+    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
     return;
   }
-
-  const roleParam = url.searchParams.get("role");
-  if (roleParam !== "android" && roleParam !== "web") {
-    socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-    socket.destroy();
-    return;
-  }
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    assignRole(ws, roleParam);
-    wss.emit("connection", ws, req);
-  });
+  socket.setNoDelay(true);
+  wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, role, code));
 });
 
-wss.on("connection", (ws) => {
-  ws.send(JSON.stringify(peersPayload()));
-  if (roleOf(ws) === "web") {
-    ws.send(JSON.stringify({ type: "state", ...lastState }));
+function onConnection(ws, role, code) {
+  const room = getRoom(code);
+  ws.role = role;
+  ws.alive = true;
+  if (role === "android") {
+    // A phone that changed network reconnects before its old socket times out.
+    const old = room.android;
+    room.android = ws;
+    room.recent = [];
+    if (old) old.terminate();
+  } else {
+    room.webs.add(ws);
+    if (room.state) sendJson(ws, room.state);
+    if (room.preview) ws.send(room.preview, { binary: true });
   }
-  broadcastPeers();
+  broadcastPeers(room);
 
-  ws.on("message", (data) => handleMessage(ws, data));
+  ws.on("pong", () => { ws.alive = true; });
+  ws.on("message", (data, isBinary) => {
+    ws.alive = true;
+    if (!isBinary) onText(ws, room, data);
+    else if (ws.role === "android" && room.android === ws) onAndroidBinary(room, data);
+  });
+  ws.on("error", () => {});
   ws.on("close", () => {
-    removePeer(ws);
-    broadcastPeers();
+    room.webs.delete(ws);
+    if (room.android === ws) {
+      room.android = null;
+      room.state = null;
+      room.preview = null;
+      room.recent = [];
+    }
+    broadcastPeers(room);
+    dropRoomIfEmpty(code);
   });
-  ws.on("error", () => {
-    removePeer(ws);
-    broadcastPeers();
-  });
-});
+}
 
-server.listen(PORT, HOST, () => {
-  console.log(`vncd stream relay listening on http://${HOST}:${PORT}`);
-  console.log(`  health:  GET /health`);
-  console.log(`  state:   GET /api/state`);
-  console.log(`  ws:      WS /ws?role=android|web`);
-  console.log(`  ui:      GET /`);
-});
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.alive) ws.terminate();
+    else {
+      ws.alive = false;
+      ws.ping();
+    }
+  }
+}, 25000);
+
+server.listen(PORT, HOST, () => console.log(`vncd relay v3 on http://${HOST}:${PORT}`));

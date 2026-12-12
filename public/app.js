@@ -1,216 +1,189 @@
-const PING_MS = 20000;
-const RECONNECT_MS = 1500;
+import { LiveAudio } from "./live-audio.js";
 
-const gate = document.getElementById("gate");
-const remote = document.getElementById("remote");
-const joinBtn = document.getElementById("joinBtn");
-const connStatus = document.getElementById("connStatus");
-const nowTitle = document.getElementById("nowTitle");
-const nowMeta = document.getElementById("nowMeta");
-const playBtn = document.getElementById("playBtn");
-const pauseBtn = document.getElementById("pauseBtn");
-const previewWrap = document.getElementById("previewWrap");
-const previewImg = document.getElementById("previewImg");
-const previewPlaceholder = document.getElementById("previewPlaceholder");
+const $ = (id) => document.getElementById(id);
+const CODE_RE = /^[A-Z0-9]{8,32}$/;
+const KIND_AUDIO = 1;
+const KIND_PREVIEW = 2;
 
 let ws = null;
-let pingTimer = null;
-let reconnectTimer = null;
-let joined = false;
-let lastState = null;
-let deviceId = localStorage.getItem("vncd-device-id");
-if (!deviceId) {
-  deviceId = crypto.randomUUID();
-  localStorage.setItem("vncd-device-id", deviceId);
-}
+let code = "";
+let audio = null;
+let androidConnected = false;
+let state = null;
+let soundOn = true;
+let previewUrl = null;
 
-function wsUrl() {
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/ws?role=web`;
-}
+// ---------- joining ----------
 
-function setStatus(text, kind) {
-  connStatus.textContent = text;
-  connStatus.classList.remove("ok", "warn", "bad");
-  if (kind) connStatus.classList.add(kind);
-}
+const cleanCode = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+// The link shared from the Android app is https://host/#CODE. The part after #
+// never reaches a server log.
+$("codeInput").value = cleanCode(location.hash.slice(1)) || localStorage.getItem("vncd-code") || "";
 
-function send(msg) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
-  }
-}
-
-function sendControl(action, extra = {}) {
-  send({ type: "control", action, ...extra });
-}
-
-function applyState(state) {
-  if (!state) return;
-  lastState = state;
-  const pkg = state.playerPackage || "";
-  const title = state.title || (pkg ? pkg : "Android remote");
-  nowTitle.textContent = title;
-  const bits = [];
-  bits.push(state.playing ? "Playing" : "Idle");
-  bits.push(state.previewEnabled ? "Preview on" : "Preview off");
-  if (pkg) bits.push(pkg);
-  nowMeta.textContent = bits.join(" · ");
-}
-
-function showPreview(msg) {
-  if (!msg || !msg.data) return;
-  const mime = msg.mime || "image/jpeg";
-  previewImg.src = `data:${mime};base64,${msg.data}`;
-  previewImg.classList.add("visible");
-  previewPlaceholder.classList.add("hidden");
-}
-
-function handleMessage(raw) {
-  let msg;
-  try {
-    msg = JSON.parse(raw);
-  } catch {
+function join() {
+  code = cleanCode($("codeInput").value);
+  if (!CODE_RE.test(code)) {
+    $("codeError").textContent = "Enter the code shown in the Android app.";
     return;
   }
-
-  switch (msg.type) {
-    case "peers": {
-      if (msg.androidConnected) {
-        setStatus("Android connected", "ok");
-      } else {
-        setStatus("Waiting for Android…", "warn");
-      }
-      break;
-    }
-    case "state": {
-      applyState(msg);
-      break;
-    }
-    case "preview": {
-      showPreview(msg);
-      break;
-    }
-    case "pong":
-      break;
-    case "error":
-      console.warn("relay error:", msg.message);
-      break;
-    default:
-      break;
-  }
+  localStorage.setItem("vncd-code", code);
+  $("gate").hidden = true;
+  $("gate").classList.add("hidden");
+  $("remote").hidden = false;
+  $("remote").classList.remove("hidden");
+  audio = new LiveAudio($("audio"), `/audio.aac?code=${code}`);
+  audio.start(); // inside the tap, which is what lets iOS play sound
+  connect();
+  setInterval(renderSound, 500);
 }
+$("joinBtn").addEventListener("click", join);
+$("codeInput").addEventListener("keydown", (ev) => ev.key === "Enter" && join());
 
-function clearTimers() {
-  if (pingTimer) {
-    clearInterval(pingTimer);
-    pingTimer = null;
-  }
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-}
+// ---------- connection ----------
 
 function connect() {
-  clearTimers();
-  if (ws) {
-    try {
-      ws.onclose = null;
-      ws.close();
-    } catch {
-      /* ignore */
-    }
-  }
-
   setStatus("Connecting…");
-  ws = new WebSocket(wsUrl());
-
-  ws.onopen = () => {
-    send({ type: "hello", role: "web", deviceId });
-    pingTimer = setInterval(() => send({ type: "ping" }), PING_MS);
-  };
-
-  ws.onmessage = (ev) => handleMessage(ev.data);
-
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws?role=web&code=${code}`);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (ev) => (typeof ev.data === "string" ? onJson(JSON.parse(ev.data)) : onBinary(new Uint8Array(ev.data)));
   ws.onclose = () => {
-    setStatus("Disconnected — retrying…", "bad");
-    clearTimers();
-    reconnectTimer = setTimeout(connect, RECONNECT_MS);
-  };
-
-  ws.onerror = () => {
-    // onclose will fire
+    androidConnected = false;
+    setStatus("Disconnected, retrying…", "bad");
+    setTimeout(connect, 1500);
   };
 }
 
-function normalizedTap(clientX, clientY) {
-  const rect = previewImg.getBoundingClientRect();
-  if (!previewImg.classList.contains("visible") || rect.width <= 0 || rect.height <= 0) {
-    return null;
+function onJson(msg) {
+  if (msg.type === "peers") {
+    androidConnected = msg.androidConnected;
+    if (!androidConnected) state = null;
+    setStatus(androidConnected ? "Android connected" : "Android is not connected. Check the app and the code.", androidConnected ? "ok" : "warn");
+  } else if (msg.type === "state") {
+    state = msg;
+  } else if (msg.type === "error") {
+    console.warn("relay:", msg.message);
   }
-  const x = (clientX - rect.left) / rect.width;
-  const y = (clientY - rect.top) / rect.height;
-  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
-  return { x, y };
+  renderState();
 }
 
-function onPreviewPointer(ev) {
-  ev.preventDefault();
-  const point = ev.changedTouches ? ev.changedTouches[0] : ev;
-  const coords = normalizedTap(point.clientX, point.clientY);
-  if (!coords) return;
-  sendControl("tap", { x: coords.x, y: coords.y });
-  previewWrap.classList.add("tapped");
-  setTimeout(() => previewWrap.classList.remove("tapped"), 120);
+function onBinary(bytes) {
+  if (bytes[0] === KIND_AUDIO) audio.push(bytes.subarray(1));
+  else if (bytes[0] === KIND_PREVIEW) showPreview(bytes.subarray(1));
 }
 
-joinBtn.addEventListener("click", () => {
-  if (joined) return;
-  joined = true;
-  joinBtn.disabled = true;
-  gate.hidden = true;
-  gate.classList.add("hidden");
-  remote.hidden = false;
-  remote.classList.remove("hidden");
-  connect();
-});
+function send(action, extra) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "control", action, ...extra }));
+}
 
-playBtn.addEventListener("click", () => {
-  sendControl("launch_player");
-  sendControl("play");
-});
+// ---------- status ----------
 
-pauseBtn.addEventListener("click", () => {
-  sendControl("pause");
-});
+function setStatus(text, kind) {
+  $("connStatus").textContent = text;
+  $("connStatus").className = `status mdc-typography--caption ${kind || ""}`;
+}
 
-let lastTouchTapMs = 0;
-previewWrap.addEventListener(
-  "touchend",
-  (ev) => {
-    lastTouchTapMs = Date.now();
-    onPreviewPointer(ev);
-  },
-  { passive: false },
-);
-previewWrap.addEventListener("click", (ev) => {
-  // Ignore the synthetic click that follows touchend on mobile.
-  if (Date.now() - lastTouchTapMs < 500) return;
-  onPreviewPointer(ev);
-});
-
-setInterval(async () => {
-  if (!joined) return;
-  if (ws && ws.readyState === WebSocket.OPEN) return;
-  try {
-    const res = await fetch("/api/state", { cache: "no-store" });
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data.androidConnected) setStatus("Android connected (poll)", "ok");
-    else setStatus("Waiting for Android…", "warn");
-    applyState(data);
-  } catch {
-    /* offline */
+function renderState() {
+  $("nowTitle").textContent = state?.playerName || "Waiting for Android…";
+  $("nowMeta").textContent = !state ? "" : state.playing ? "Playing on Android" : "Nothing playing";
+  if (state && !state.sharing) {
+    $("previewPlaceholder").classList.remove("hidden");
+    $("previewImg").classList.remove("visible");
   }
-}, 4000);
+  renderSound();
+}
+
+/** Say which step the sound is stuck at. */
+function soundStatus() {
+  if (!soundOn) return ["Sound off. Tap to turn on.", "volume_off", ""];
+  if (audio.blocked) return ["Tap here to turn on sound", "volume_up", "ask"];
+  if (!androidConnected || !state) return ["Waiting for Android", "hourglass_empty", ""];
+  switch (state.audio) {
+    case "off": return ["Press Start sharing in the Android app", "volume_off", "warn"];
+    case "no_permission": return ["Allow the microphone permission in the Android app. Android requires it for capturing sound.", "volume_off", "warn"];
+    case "error": return [`Android could not capture sound: ${state.audioError || "unknown error"}`, "volume_off", "warn"];
+    case "blocked": return [`${state.playerName || "This music app"} does not allow its sound to be captured. Choose Microphone in the Android app instead.`, "volume_off", "warn"];
+    case "silent": return ["Connected. Nothing is playing on Android.", "volume_up", ""];
+  }
+  if (!audio.playing) return ["Sound is arriving, starting player…", "hourglass_empty", ""];
+  const delay = audio.delay;
+  return [delay === null ? "Sound on" : `Sound on, ${delay.toFixed(1)} s buffered`, "volume_up", "ok"];
+}
+
+function renderSound() {
+  if (!audio) return;
+  const [text, icon, kind] = soundStatus();
+  if ($("soundText").textContent !== text) $("soundText").textContent = text;
+  $("soundIcon").textContent = icon;
+  $("soundBtn").className = `sound-btn ${kind}`;
+}
+
+$("soundBtn").addEventListener("click", () => {
+  if (audio.blocked || !soundOn) {
+    soundOn = true;
+    audio.start();
+  } else {
+    soundOn = false;
+    audio.stop();
+  }
+  renderSound();
+});
+
+// ---------- controls ----------
+
+$("playBtn").addEventListener("click", () => send("launch_player"));
+$("pauseBtn").addEventListener("click", () => send("pause"));
+$("nextBtn").addEventListener("click", () => send("next"));
+$("prevBtn").addEventListener("click", () => send("previous"));
+$("backBtn").addEventListener("click", () => send("back"));
+
+if ("mediaSession" in navigator) {
+  navigator.mediaSession.metadata = new MediaMetadata({ title: "vncd stream", artist: "Android" });
+  const on = (name, fn) => {
+    try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* not supported here */ }
+  };
+  on("play", () => { audio?.play(); send("play"); });
+  on("pause", () => send("pause"));
+  on("nexttrack", () => send("next"));
+  on("previoustrack", () => send("previous"));
+}
+
+// ---------- preview ----------
+
+const wrap = $("previewWrap");
+const img = $("previewImg");
+img.addEventListener("load", () => wrap.style.setProperty("--ratio", String(img.naturalWidth / img.naturalHeight)));
+
+function showPreview(jpeg) {
+  const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+  img.src = url;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = url;
+  img.classList.add("visible");
+  $("previewPlaceholder").classList.add("hidden");
+}
+
+const clamp = (n) => Math.min(1, Math.max(0, n));
+function pointAt(ev) {
+  const r = wrap.getBoundingClientRect();
+  return { x: clamp((ev.clientX - r.left) / r.width), y: clamp((ev.clientY - r.top) / r.height), px: ev.clientX, py: ev.clientY };
+}
+
+let down = null;
+wrap.addEventListener("pointerdown", (ev) => {
+  down = pointAt(ev);
+  wrap.setPointerCapture(ev.pointerId);
+});
+wrap.addEventListener("pointercancel", () => { down = null; });
+wrap.addEventListener("pointerup", (ev) => {
+  if (!down) return;
+  const up = pointAt(ev);
+  if (Math.hypot(up.px - down.px, up.py - down.py) < 12) {
+    send("tap", { x: down.x, y: down.y });
+    wrap.classList.add("tapped");
+    setTimeout(() => wrap.classList.remove("tapped"), 120);
+  } else {
+    send("swipe", { x: down.x, y: down.y, x2: up.x, y2: up.y });
+  }
+  down = null;
+});
